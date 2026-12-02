@@ -1,0 +1,6 @@
+---
+title: "Homework6"
+author: "Haoyuan Dou"
+output: github_document
+---
+
