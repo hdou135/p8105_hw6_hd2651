@@ -187,3 +187,89 @@ The distribution of R-squared is roughly bell-shaped with a slight left skew. Mo
 
 Unlike R-squared, the coefficient ratio has a noticeably left-skewed distribution with a long tail toward more negative values. Its 95% bootstrap confidence interval is (-279.7489, -125.6859). The asymmetry of this distribution illustrates why using bootstrap percentiles is helpful in this case.
 
+# Problem 3
+```{r}
+birthweight_df = 
+  read_csv("data/birthweight.csv") |>
+  mutate(
+    babysex = factor(babysex),
+    frace = factor(frace),
+    mrace = factor(mrace),
+    malform = factor(malform))
+
+birthweight_df
+```
+
+```{r}
+summary(birthweight_df)
+```
+
+```{r}
+birthweight_fit = 
+  lm(bwt ~ bhead + blength + gaweeks + babysex,
+     data = birthweight_df)
+
+birthweight_fit |>
+  broom::tidy() |>
+  knitr::kable(digits = 3)
+```
+
+I chose head circumference, birth length, gestational age, and sex as predictors because they are likely to be related to a baby's birthweight. I included only main effects to keep the model simple.
+
+```{r}
+birthweight_df |>
+  add_predictions(birthweight_fit) |>
+  add_residuals(birthweight_fit) |>
+  ggplot(aes(x = pred, y = resid)) + 
+  geom_point(alpha = 0.3) + 
+  geom_hline(yintercept = 0, linetype = "dashed") + 
+  labs(
+    title = "Residuals vs Fitted Values",
+    x = "Fitted Values (g)",
+    y = "Residuals (g)")
+```
+
+Most residuals are scattered around zero, although their spread is not completely constant. There are also a few observations with large residuals, especially at lower fitted values. Overall, the model provides a reasonable starting point, but it does not fit all observations equally well.
+
+```{r}
+cv_df = 
+  crossv_mc(birthweight_df, 100)
+
+cv_df
+```
+
+```{r}
+cv_df = 
+  cv_df |>
+  mutate(
+    my_mod = map(train, \(df) lm(
+      bwt ~ bhead + blength + gaweeks + babysex, data = df)),
+    main_mod = map(train, \(df) lm(
+      bwt ~ blength + gaweeks, data = df)),
+    interaction_mod = map(train, \(df) lm(
+      bwt ~ bhead * blength * babysex, data = df))) |>
+  mutate(
+    rmse_my = map2_dbl(my_mod, test, rmse),
+    rmse_main = map2_dbl(main_mod, test, rmse),
+    rmse_interaction = map2_dbl(interaction_mod, test, rmse))
+
+cv_df
+```
+
+```{r}
+cv_df |>
+  select(starts_with("rmse")) |>
+  pivot_longer(
+    everything(),
+    names_to = "model",
+    values_to = "rmse",
+    names_prefix = "rmse_") |>
+  mutate(model = fct_inorder(model)) |>
+  ggplot(aes(x = model, y = rmse)) +
+  geom_violin() +
+  labs(
+    title = "Cross-validated Prediction Error",
+    x = "Model",
+    y = "RMSE (g)")
+```
+My model and the interaction model have similar RMSE distributions, while the model using only birth length and gestational age has noticeably higher prediction errors. Since my model performs about as well as the interaction model without including interaction terms, I would prefer it for its simplicity.
