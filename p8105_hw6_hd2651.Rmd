@@ -4,3 +4,186 @@ author: "Haoyuan Dou"
 output: github_document
 ---
 
+```{r}
+library(tidyverse)
+library(modelr)
+library(p8105.datasets)
+set.seed(1)
+```
+
+# Problem 1
+
+```{r}
+homicide_df = 
+  read_csv("data/homicide-data.csv") |>
+  mutate(
+    city_state = str_c(city, state, sep = ", "),
+    resolved = as.numeric(disposition == "Closed by arrest"),
+    victim_age = as.numeric(victim_age),
+    victim_race = fct_relevel(victim_race, "White")) |>
+  filter(
+    !city_state %in% c("Dallas, TX", "Phoenix, AZ",
+                       "Kansas City, MO", "Tulsa, AL"),
+    victim_race %in% c("White", "Black")) |>
+  select(city_state, resolved, victim_age, victim_race, victim_sex)
+
+homicide_df
+```
+
+```{r}
+baltimore_df = 
+  homicide_df |>
+  filter(city_state == "Baltimore, MD")
+
+fit_logistic = 
+  baltimore_df |>
+  glm(resolved ~ victim_age + victim_race + victim_sex,
+      data = _, family = binomial())
+
+fit_logistic |>
+  broom::tidy(conf.int = TRUE) |>
+  filter(term == "victim_sexMale") |>
+  mutate(
+    OR = exp(estimate),
+    conf.low = exp(conf.low),
+    conf.high = exp(conf.high)) |>
+  select(term, OR, conf.low, conf.high) |>
+  knitr::kable(digits = 3)
+```
+After adjusting for victim age and race, the odds of solving a homicide involving a male victim in Baltimore are about 57.4% lower than those for a female victim. The estimated odds ratio is 0.426, with a 95% confidence interval of (0.324, 0.558).
+
+```{r}
+city_or_df = 
+  homicide_df |>
+  nest(data = -city_state) |>
+  mutate(
+    models = map(data, \(df) glm(
+      resolved ~ victim_age + victim_race + victim_sex,
+      data = df, family = binomial())),
+    results = map(models, \(x) broom::tidy(x, conf.int = TRUE))) |>
+  select(city_state, results) |>
+  unnest(results) |>
+  filter(term == "victim_sexMale") |>
+  mutate(
+    OR = exp(estimate),
+    conf.low = exp(conf.low),
+    conf.high = exp(conf.high)) |>
+  select(city_state, OR, conf.low, conf.high)
+
+city_or_df
+```
+
+```{r, fig.width = 8, fig.height = 10}
+city_or_df |>
+  mutate(city_state = fct_reorder(city_state, OR)) |>
+  ggplot(aes(x = city_state, y = OR)) + 
+  geom_point() + 
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high),
+                width = 0.2) + 
+  geom_hline(yintercept = 1, linetype = "dashed") +
+  coord_flip() + 
+  labs(
+    title = "Adjusted Odds Ratios by City",
+    x = "City",
+    y = "Adjusted Odds Ratio")
+```
+Looking at the plot, most cities have odds ratios below 1, suggesting that homicides involving male victims tend to have lower odds of being solved after accounting for age and race. New York has the lowest estimated odds ratio, while Albuquerque has the highest. However, the confidence intervals for some cities, including Albuquerque, cross 1, so there is insufficient evidence of a difference in these cities.
+
+# Problem 2
+
+```{r}
+data("weather_df")
+weather_df
+```
+
+```{r}
+boot_sample = function(df) {
+  sample_frac(df, replace = TRUE)
+}
+
+boot_straps = 
+  tibble(strap_number = 1:5000) |>
+  mutate(
+    strap_sample = map(strap_number, \(i) boot_sample(df = weather_df))
+  )
+
+boot_straps
+```
+
+```{r}
+bootstrap_results = 
+  boot_straps |>
+  mutate(
+    models = map(strap_sample, \(df) lm(tmax ~ tmin + prcp, data = df)),
+    results = map(models, broom::tidy),
+    glance_results = map(models, broom::glance)) |>
+  select(-strap_sample, -models)
+
+bootstrap_results
+```
+
+```{r}
+r_squared_df = 
+  bootstrap_results |>
+  select(strap_number, glance_results) |>
+  unnest(glance_results) |>
+  select(strap_number, r.squared)
+
+r_squared_df
+```
+
+```{r}
+beta_ratio_df = 
+  bootstrap_results |>
+  select(strap_number, results) |>
+  unnest(results) |>
+  filter(term %in% c("tmin", "prcp")) |>
+  select(strap_number, term, estimate) |>
+  pivot_wider(
+    names_from = term,
+    values_from = estimate) |>
+  mutate(beta_ratio = tmin / prcp)
+
+beta_ratio_df
+```
+
+```{r}
+r_squared_df |>
+  ggplot(aes(x = r.squared)) + 
+  geom_density() + 
+  labs(
+    title = "Bootstrap Distribution of R-squared",
+    x = "R-squared",
+    y = "Density")
+```
+
+```{r}
+beta_ratio_df |>
+  ggplot(aes(x = beta_ratio)) + 
+  geom_density() + 
+  labs(
+    title = "Bootstrap Distribution of Coefficient Ratio",
+    x = "Beta1 / Beta2",
+    y = "Density")
+```
+
+```{r}
+r_squared_df |>
+  summarize(
+    ci_lower = quantile(r.squared, 0.025),
+    ci_upper = quantile(r.squared, 0.975)) |>
+  knitr::kable(digits = 4)
+```
+
+```{r}
+beta_ratio_df |>
+  summarize(
+    ci_lower = quantile(beta_ratio, 0.025),
+    ci_upper = quantile(beta_ratio, 0.975)) |>
+  knitr::kable(digits = 4)
+```
+
+The distribution of R-squared is roughly bell-shaped with a slight left skew. Most of the estimates are concentrated around 0.941, and the relatively narrow 95% confidence interval of (0.9344, 0.9466) suggests that R-squared is quite stable across bootstrap samples.
+
+Unlike R-squared, the coefficient ratio has a noticeably left-skewed distribution with a long tail toward more negative values. Its 95% bootstrap confidence interval is (-279.7489, -125.6859). The asymmetry of this distribution illustrates why using bootstrap percentiles is helpful in this case.
+
